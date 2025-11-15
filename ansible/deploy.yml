@@ -1,0 +1,112 @@
+---
+- name: Deploy Django + React Web App
+  hosts: web
+  become: yes
+  tasks:
+    - name: Update packages
+      apt:
+        update_cache: yes
+
+    - name: Install required software
+      apt:
+        name: [python3, python3-pip, nginx, git, nodejs, npm, build-essential, curl]
+        state: present
+
+    - name: Clone backend repo
+      git:
+        repo: "https://github.com/developer0904/livestock-backend.git"
+        dest: /home/ubuntu/backend
+        version: main
+
+    - name: Install python3-venv
+      apt:
+        name: python3-venv
+        state: present
+        update_cache: yes
+
+
+    - name: Create Python virtual environment
+      command: python3 -m venv /home/ubuntu/backend/venv
+      args:
+        creates: /home/ubuntu/backend/venv
+
+    - name: Check for pip in venv
+      stat:
+        path: /home/ubuntu/backend/venv/bin/pip
+      register: venv_pip
+
+    - name: Check for pip3 in venv
+      stat:
+        path: /home/ubuntu/backend/venv/bin/pip3
+      register: venv_pip3
+
+    - name: Bootstrap pip into venv using get-pip.py (if missing)
+      block:
+        - name: Download get-pip.py
+          get_url:
+            url: https://bootstrap.pypa.io/get-pip.py
+            dest: /tmp/get-pip.py
+            mode: '0644'
+
+        - name: Run get-pip.py with venv python
+          command: /home/ubuntu/backend/venv/bin/python /tmp/get-pip.py
+
+        - name: Remove get-pip.py
+          file:
+            path: /tmp/get-pip.py
+            state: absent
+      when: not (venv_pip.stat.exists or venv_pip3.stat.exists)
+
+    - name: Upgrade pip in venv
+      command: /home/ubuntu/backend/venv/bin/python -m pip install --upgrade pip
+
+    - name: Install backend dependencies in venv
+      command: /home/ubuntu/backend/venv/bin/pip install -r /home/ubuntu/backend/requirements.txt
+
+    - name: Start Django server
+      shell: |
+        nohup /home/ubuntu/backend/venv/bin/python /home/ubuntu/backend/manage.py runserver 0.0.0.0:8000 &
+
+    - name: Clone frontend repo
+      git:
+        repo: "https://github.com/developer0904/livestock-frontend.git"
+        dest: /home/ubuntu/frontend
+        version: main
+
+    - name: Ensure frontend directory ownership
+      file:
+        path: /home/ubuntu/frontend
+        owner: ubuntu
+        group: ubuntu
+        recurse: yes
+
+    - name: Install frontend dependencies (npm ci)
+      command: npm ci --silent --no-audit --no-fund
+      args:
+        chdir: /home/ubuntu/frontend
+      become: yes
+      become_user: ubuntu
+      environment:
+        CI: 'true'
+
+    - name: Build React app
+      command: npm run build --silent
+      args:
+        chdir: /home/ubuntu/frontend
+      become: yes
+      become_user: ubuntu
+      environment:
+        CI: 'true'
+
+    - name: Configure Nginx to serve frontend and backend
+      copy:
+        src: ./nginx.conf
+        dest: /etc/nginx/sites-available/default
+      notify:
+        - Restart Nginx
+
+  handlers:
+    - name: Restart Nginx
+      service:
+        name: nginx
+        state: restarted
